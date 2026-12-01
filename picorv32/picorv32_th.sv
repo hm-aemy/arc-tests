@@ -1,371 +1,195 @@
-/*
- *  PicoRV32 test harness
- */
-
-//`timescale 1 ns / 1 ps
+`timescale 1 ns / 1 ps
 
 module picorv32_th #(
-	parameter AXI_TEST = 0,
 	parameter VERBOSE = 0
 ) (
-	input clk,
-	input resetn,
-	output trap,
-	output trace_valid,
-	output [35:0] trace_data
+	input 		  clk,
+	input 		  resetn,
+	output        trap,
+	output 		  trace_valid,
+	output [35:0] trace_data,
+
+	//Memory Interface
+	output        mem_req_valid,
+	output        mem_req_we,
+	output [31:0] mem_req_addr,
+	output [31:0] mem_req_wdata,
+	output [3:0]  mem_req_sel,
+	input         mem_resp_valid,
+	input  [31:0] mem_resp_rdata,
+
+	output        tests_passed_out
 );
 	wire tests_passed;
+	assign tests_passed_out = tests_passed;
+
+	wire wb_rst;
+	assign wb_rst = ~resetn;
+
 	reg [31:0] irq = 0;
+	wire mem_instr;
+
 
 	reg [15:0] count_cycle = 0;
-	always_ff @(posedge clk) begin
-		if(!resetn) begin
-			count_cycle <= 16'h0;
-		end else begin
-			count_cycle <= count_cycle + 1'b1;
-		end
-	end
+	always @(posedge clk) count_cycle <= !wb_rst ? count_cycle + 1 : 0;
 
-	always_comb begin
-		irq [3:0]= 0;
-		irq [31:6]= 0;
+	always @* begin
+		irq = 0;
 		irq[4] = &count_cycle[12:0];
 		irq[5] = &count_cycle[15:0];
 	end
 
-	wire        mem_axi_awvalid;
-	wire        mem_axi_awready;
-	wire [31:0] mem_axi_awaddr;
-	wire [ 2:0] mem_axi_awprot;
+	wire [31:0] wb_m2s_adr;
+	wire [31:0] wb_m2s_dat;
+	wire [3:0]  wb_m2s_sel;
+	wire 		wb_m2s_we;
+	wire 		wb_m2s_cyc;
+	wire 		wb_m2s_stb;
+	wire [31:0] wb_s2m_dat;
+	wire 		wb_s2m_ack;
 
-	wire        mem_axi_wvalid;
-	wire        mem_axi_wready;
-	wire [31:0] mem_axi_wdata;
-	wire [ 3:0] mem_axi_wstrb;
+	// Wishbone to Request/Valid Bridge
+	wb_to_simple_bridge #(
+		.VERBOSE(VERBOSE)
+	) mem_bridge (
+		.wb_clk_i(clk),
+		.wb_rst_i(wb_rst),
+		.wb_adr_i(wb_m2s_adr),
+		.wb_dat_i(wb_m2s_dat),
+		.wb_stb_i(wb_m2s_stb),
+		.wb_cyc_i(wb_m2s_cyc),
+		.wb_dat_o(wb_s2m_dat),
+		.wb_ack_o(wb_s2m_ack),
+		.wb_sel_i(wb_m2s_sel),
+		.wb_we_i (wb_m2s_we),
 
-	wire        mem_axi_bvalid;
-	wire        mem_axi_bready;
+		// Simple Request/Valid signals exposed to C++
+		.mem_req_valid (mem_req_valid),
+		.mem_req_we    (mem_req_we),
+		.mem_req_addr  (mem_req_addr),
+		.mem_req_wdata (mem_req_wdata),
+		.mem_req_sel   (mem_req_sel),
+		.mem_resp_valid(mem_resp_valid),
+		.mem_resp_rdata(mem_resp_rdata),
 
-	wire        mem_axi_arvalid;
-	wire        mem_axi_arready;
-	wire [31:0] mem_axi_araddr;
-	wire [ 2:0] mem_axi_arprot;
-
-	wire        mem_axi_rvalid;
-	wire        mem_axi_rready;
-	wire [31:0] mem_axi_rdata;
-
-	axi4_memory #(
-		.AXI_TEST (AXI_TEST),
-		.VERBOSE  (VERBOSE)
-	) mem (
-		.clk             (clk             ),
-		.mem_axi_awvalid (mem_axi_awvalid ),
-		.mem_axi_awready (mem_axi_awready ),
-		.mem_axi_awaddr  (mem_axi_awaddr  ),
-		.mem_axi_awprot  (mem_axi_awprot  ),
-
-		.mem_axi_wvalid  (mem_axi_wvalid  ),
-		.mem_axi_wready  (mem_axi_wready  ),
-		.mem_axi_wdata   (mem_axi_wdata   ),
-		.mem_axi_wstrb   (mem_axi_wstrb   ),
-
-		.mem_axi_bvalid  (mem_axi_bvalid  ),
-		.mem_axi_bready  (mem_axi_bready  ),
-
-		.mem_axi_arvalid (mem_axi_arvalid ),
-		.mem_axi_arready (mem_axi_arready ),
-		.mem_axi_araddr  (mem_axi_araddr  ),
-		.mem_axi_arprot  (mem_axi_arprot  ),
-
-		.mem_axi_rvalid  (mem_axi_rvalid  ),
-		.mem_axi_rready  (mem_axi_rready  ),
-		.mem_axi_rdata   (mem_axi_rdata   ),
-
-		.tests_passed    (tests_passed    )
+		.tests_passed(tests_passed)
 	);
 
-	logic 		 pcpi_valid;
-	logic [31:0] pcpi_insn;
-	logic [31:0] pcpi_rs1;
-	logic [31:0] pcpi_rs2;
-	logic 		 pcpi_wr;
-	logic [31:0] pcpi_rd;
-	logic		 pcpi_wait;
-	logic 		 pcpi_ready;
-	logic [31:0] eoi;
-
-	picorv32_axi #(
+	picorv32_wb #(
+`ifndef SYNTH_TEST
+`ifdef SP_TEST
+		.ENABLE_REGS_DUALPORT(0),
+`endif
+`ifdef COMPRESSED_ISA
+		.COMPRESSED_ISA(1),
+`endif
 		.ENABLE_MUL(1),
 		.ENABLE_DIV(1),
 		.ENABLE_IRQ(1),
 		.ENABLE_TRACE(1)
+`endif
 	) uut (
-		.clk            (clk            ),
-		.resetn         (resetn         ),
-		.trap           (trap           ),
-		.mem_axi_awvalid(mem_axi_awvalid),
-		.mem_axi_awready(mem_axi_awready),
-		.mem_axi_awaddr (mem_axi_awaddr ),
-		.mem_axi_awprot (mem_axi_awprot ),
-		.mem_axi_wvalid (mem_axi_wvalid ),
-		.mem_axi_wready (mem_axi_wready ),
-		.mem_axi_wdata  (mem_axi_wdata  ),
-		.mem_axi_wstrb  (mem_axi_wstrb  ),
-		.mem_axi_bvalid (mem_axi_bvalid ),
-		.mem_axi_bready (mem_axi_bready ),
-		.mem_axi_arvalid(mem_axi_arvalid),
-		.mem_axi_arready(mem_axi_arready),
-		.mem_axi_araddr (mem_axi_araddr ),
-		.mem_axi_arprot (mem_axi_arprot ),
-		.mem_axi_rvalid (mem_axi_rvalid ),
-		.mem_axi_rready (mem_axi_rready ),
-		.mem_axi_rdata  (mem_axi_rdata  ),
-		.pcpi_valid		(pcpi_valid		),
-		.pcpi_insn		(pcpi_insn		),
-		.pcpi_rs1		(pcpi_rs1		),
-		.pcpi_rs2		(pcpi_rs2		),
-		.pcpi_wr		(pcpi_wr		),
-		.pcpi_rd		(pcpi_rd		),
-		.pcpi_wait		(pcpi_wait		),
-		.pcpi_ready		(pcpi_ready   	),
-		.irq            (irq            ),
-		.eoi			(eoi			),
-		.trace_valid    (trace_valid    ),
-		.trace_data     (trace_data     )
-	);
+		.trap (trap),
+		.irq  (irq),
+		.trace_valid (trace_valid),
+		.trace_data  (trace_data),
+		.mem_instr   (mem_instr),
 
-	//reg [1023:0] firmware_file;
-	//initial begin
-	//	if (!$value$plusargs("firmware=%s", firmware_file))
-	//		firmware_file = "../benchmarks/common/crt.S";
-	//	$readmemh(firmware_file, mem.memory);
-	//end
+		.wb_clk_i(clk),
+		.wb_rst_i(wb_rst),
+
+		.wbm_adr_o (wb_m2s_adr),
+		.wbm_dat_i (wb_s2m_dat),
+		.wbm_stb_o (wb_m2s_stb),
+		.wbm_ack_i (wb_s2m_ack),
+		.wbm_cyc_o (wb_m2s_cyc),
+		.wbm_dat_o (wb_m2s_dat),
+		.wbm_we_o  (wb_m2s_we),
+		.wbm_sel_o (wb_m2s_sel),
+		
+		.pcpi_insn (),
+		.pcpi_rs1  (),
+		.pcpi_rs2  (),
+		.pcpi_wr   (),
+		.pcpi_rd   (),
+		.pcpi_wait (),
+		.pcpi_ready(),
+		.pcpi_valid(),
+		.eoi       ()
+	);
 
 	/*integer cycle_counter;
 	always @(posedge clk) begin
-		cycle_counter <= resetn ? cycle_counter + 1 : 0;
-		if (resetn && trap) begin
-			//repeat (10) @(posedge clk);
+		cycle_counter <= !wb_rst ? cycle_counter + 1 : 0;
+		if (!wb_rst && trap) begin
 			$display("TRAP after %1d clock cycles", cycle_counter);
 			if (tests_passed) begin
 				$display("ALL TESTS PASSED.");
 				$finish;
 			end else begin
 				$display("ERROR!");
-				if ($test$plusargs("noerror"))
-					$finish;
 				$stop;
 			end
 		end
 	end*/
 endmodule
 
-module axi4_memory #(
-	parameter AXI_TEST = 0,
+// Wishbone to Simple Request/Valid Protocol Bridge
+module wb_to_simple_bridge #(
 	parameter VERBOSE = 0
 ) (
-	//verilator lint_off MULTIDRIVEN
+	input wb_clk_i,
+	input wb_rst_i,
 
-	input             clk,
-	input             mem_axi_awvalid,
-	output reg        mem_axi_awready,
-	input      [31:0] mem_axi_awaddr,
-	input      [ 2:0] mem_axi_awprot,
+	input [31:0] wb_adr_i,
+	input [31:0] wb_dat_i,
+	input [3:0]  wb_sel_i,
+	input 		 wb_we_i,
+	input 		 wb_cyc_i,
+	input 		 wb_stb_i,
 
-	input             mem_axi_wvalid,
-	output reg        mem_axi_wready,
-	input      [31:0] mem_axi_wdata,
-	input      [ 3:0] mem_axi_wstrb,
+	output reg 		  wb_ack_o,
+	output reg [31:0] wb_dat_o,
 
-	output reg        mem_axi_bvalid,
-	input             mem_axi_bready,
-
-	input             mem_axi_arvalid,
-	output reg        mem_axi_arready,
-	input      [31:0] mem_axi_araddr,
-	input      [ 2:0] mem_axi_arprot,
-
-	output reg        mem_axi_rvalid,
-	input             mem_axi_rready,
-	output reg [31:0] mem_axi_rdata,
+	// Simple Request/Valid Interface
+	output reg        mem_req_valid,
+	output reg        mem_req_we,
+	output reg [31:0] mem_req_addr,
+	output reg [31:0] mem_req_wdata,
+	output reg [3:0]  mem_req_sel,
+	input             mem_resp_valid,
+	input [31:0]      mem_resp_rdata,
 
 	output reg        tests_passed
 );
-	//reg [31:0]memory[0:128*1024/4-1] /*verilator public*/;
-	reg [0:128*1024/4*32-1]memory /*verilator public*/;
-	reg [31:0]memory_temp; 
-	reg verbose;
-	//initial verbose = $test$plusargs("verbose") || VERBOSE;
 
-	reg axi_test = 1;
-	//initial axi_test = $test$plusargs("axi_test") || AXI_TEST;
+	wire valid = wb_cyc_i & wb_stb_i;
+	reg pending_req;
 
-	initial begin
-		mem_axi_awready = 0;
-		mem_axi_wready = 0;
-		mem_axi_bvalid = 0;
-		mem_axi_arready = 0;
-		mem_axi_rvalid = 0;
-		tests_passed = 0;
-	end
-
-	reg [63:0] xorshift64_state = 64'd88172645463325252;
-
-	task xorshift64_next;
-		begin
-			// see page 4 of Marsaglia, George (July 2003). "Xorshift RNGs". Journal of Statistical Software 8 (14).
-			xorshift64_state <= xorshift64_state ^ (xorshift64_state << 13);
-			xorshift64_state <= xorshift64_state ^ (xorshift64_state >>  7);
-			xorshift64_state <= xorshift64_state ^ (xorshift64_state << 17);
-		end
-	endtask
-
-	reg [2:0] fast_axi_transaction = ~0;
-	reg [4:0] async_axi_transaction = ~0;
-	reg [4:0] delay_axi_transaction = 0;
-
-	always @(posedge clk) begin
-		if (axi_test) begin
-				xorshift64_next;
-				{xorshift64_state[63:13],fast_axi_transaction, async_axi_transaction, delay_axi_transaction} <= xorshift64_state;
-		end
-	end
-
-	reg latched_raddr_en = 0;
-	reg latched_waddr_en = 0;
-	reg latched_wdata_en = 0;
-
-	reg fast_raddr = 0;
-	reg fast_waddr = 0;
-	reg fast_wdata = 0;
-
-	reg [31:0] latched_raddr;
-	reg [31:0] latched_waddr;
-	reg [31:0] latched_wdata;
-	reg [ 3:0] latched_wstrb;
-	reg        latched_rinsn;
-
-	task handle_axi_arvalid; begin
-		mem_axi_arready <= 1;
-		latched_raddr <= mem_axi_araddr;
-		latched_rinsn <= mem_axi_arprot[2];
-		latched_raddr_en <= 1;
-		fast_raddr <= 1;
-	end endtask
-
-	task handle_axi_awvalid; begin
-		mem_axi_awready <= 1;
-		latched_waddr <= mem_axi_awaddr;
-		latched_waddr_en = 1;
-		fast_waddr <= 1;
-	end endtask
-
-	task handle_axi_wvalid; begin
-		mem_axi_wready <= 1;
-		latched_wdata <= mem_axi_wdata;
-		latched_wstrb <= mem_axi_wstrb;
-		latched_wdata_en <= 1;
-		fast_wdata <= 1;
-	end endtask
-
-	task handle_axi_rvalid; begin
-		memory_temp <= memory[((latched_raddr >> 2)*32)+:32];
-		if (verbose)
-			$display("RD: ADDR=%08x DATA=%08x%s", latched_raddr, memory[latched_raddr >> 2], latched_rinsn ? " INSN" : "");
-		if (latched_raddr < 128*1024) begin
-			mem_axi_rdata <= memory_temp;//memory[latched_raddr >> 2];
-			mem_axi_rvalid <= 1;
-			latched_raddr_en <= 0;
+	always @(posedge wb_clk_i) begin
+		if (wb_rst_i) begin
+			wb_ack_o      <= 1'b0;
+			mem_req_valid <= 1'b0;
+			pending_req   <= 1'b0;
+			tests_passed  <= 1'b0;
 		end else begin
-			$display("OUT-OF-BOUNDS MEMORY READ FROM %08x", latched_raddr);
-			$finish;
-		end
-	end endtask
+			wb_ack_o      <= 1'b0;
+			mem_req_valid <= 1'b0;
 
-	task handle_axi_bvalid; begin
-		if (verbose)
-			$display("WR: ADDR=%08x DATA=%08x STRB=%04b", latched_waddr, latched_wdata, latched_wstrb);
-		if (latched_waddr < 128*1024) begin
-			if (latched_wstrb[0]) memory_temp[ 7: 0] <= latched_wdata[ 7: 0];
-			if (latched_wstrb[1]) memory_temp[15: 8] <= latched_wdata[15: 8];
-			if (latched_wstrb[2]) memory_temp[23:16] <= latched_wdata[23:16];
-			if (latched_wstrb[3]) memory_temp[31:24] <= latched_wdata[31:24];
-			memory[((latched_raddr >> 2)*32)+:32] <= memory_temp;
-		end else
-		if (latched_waddr == 32'h1000_0000) begin
-			if (verbose) begin
-				if (32 <= latched_wdata && latched_wdata < 128)
-					$display("OUT: '%c'", latched_wdata[7:0]);
-				else
-					$display("OUT: %3d", latched_wdata);
-			end else begin
-				$write("%c", latched_wdata[7:0]);
-`ifndef VERILATOR
-				$fflush();
-`endif
+			if (valid && !wb_ack_o && !pending_req) begin
+				mem_req_valid <= 1'b1;
+				mem_req_we    <= wb_we_i;
+				mem_req_addr  <= wb_adr_i;
+				mem_req_wdata <= wb_dat_i;
+				mem_req_sel   <= wb_sel_i;
+				pending_req   <= 1'b1;
 			end
-// After here
-		end else
-		if (latched_waddr == 32'h2000_0000) begin
-			if (latched_wdata == 123456789)
-				tests_passed <= 1;
-		end else begin
-			$display("OUT-OF-BOUNDS MEMORY WRITE TO %08x", latched_waddr);
-			$finish;
+
+			if (pending_req && mem_resp_valid) begin
+				wb_ack_o    <= 1'b1;
+				wb_dat_o    <= mem_resp_rdata;
+				pending_req <= 1'b0;
+			end
 		end
-		mem_axi_bvalid <= 1;
-		latched_waddr_en = 0;
-		latched_wdata_en <= 0;
-	end endtask
-
-	always @(negedge clk) begin
-		if (mem_axi_arvalid && !(latched_raddr_en || fast_raddr) && async_axi_transaction[0]) handle_axi_arvalid;
-		if (mem_axi_awvalid && !(latched_waddr_en || fast_waddr) && async_axi_transaction[1]) handle_axi_awvalid;
-		if (mem_axi_wvalid  && !(latched_wdata_en || fast_wdata) && async_axi_transaction[2]) handle_axi_wvalid;
-		if (!mem_axi_rvalid && latched_raddr_en && async_axi_transaction[3]) handle_axi_rvalid;
-		if (!mem_axi_bvalid && latched_waddr_en && latched_wdata_en && async_axi_transaction[4]) handle_axi_bvalid;
-	end
-
-	always @(posedge clk) begin
-		mem_axi_arready <= 0;
-		mem_axi_awready <= 0;
-		mem_axi_wready <= 0;
-
-		fast_raddr <= 0;
-		fast_waddr <= 0;
-		fast_wdata <= 0;
-
-		if (mem_axi_rvalid && mem_axi_rready) begin
-			mem_axi_rvalid <= 0;
-		end
-
-		if (mem_axi_bvalid && mem_axi_bready) begin
-			mem_axi_bvalid <= 0;
-		end
-
-		if (mem_axi_arvalid && mem_axi_arready && !fast_raddr) begin
-			latched_raddr <= mem_axi_araddr;
-			latched_rinsn <= mem_axi_arprot[2];
-			latched_raddr_en <= 1;
-		end
-
-		if (mem_axi_awvalid && mem_axi_awready && !fast_waddr) begin
-			latched_waddr <= mem_axi_awaddr;
-			latched_waddr_en = 1;
-		end
-
-		if (mem_axi_wvalid && mem_axi_wready && !fast_wdata) begin
-			latched_wdata <= mem_axi_wdata;
-			latched_wstrb <= mem_axi_wstrb;
-			latched_wdata_en <= 1;
-		end
-
-		if (mem_axi_arvalid && !(latched_raddr_en || fast_raddr) && !delay_axi_transaction[0]) handle_axi_arvalid;
-		if (mem_axi_awvalid && !(latched_waddr_en || fast_waddr) && !delay_axi_transaction[1]) handle_axi_awvalid;
-		if (mem_axi_wvalid  && !(latched_wdata_en || fast_wdata) && !delay_axi_transaction[2]) handle_axi_wvalid;
-
-		if (!mem_axi_rvalid && latched_raddr_en && !delay_axi_transaction[3]) handle_axi_rvalid;
-		if (!mem_axi_bvalid && latched_waddr_en && latched_wdata_en && !delay_axi_transaction[4]) handle_axi_bvalid;
 	end
 endmodule

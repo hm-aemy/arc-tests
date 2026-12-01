@@ -8,11 +8,6 @@
 #include <iostream>
 #include <map>
 
-#define TOHOST_ADDR 0x60000000
-#define FROMHOST_ADDR 0x60000040
-#define TOHOST_DATA_ADDR 0x60000080
-#define TOHOST_DATA_SIZE 64 // bytes
-#define SYS_write 64
 #define BOOTROM_BASE 0x10000
 
 double sc_time_stamp() { return 0; }
@@ -69,7 +64,7 @@ public:
       compare_ports();
       vcd_dump(cycle);
       ++cycle;
-      set_clock(i == 1);
+      set_clk(i == 1);
       eval(i == 1);
     }
   }
@@ -87,10 +82,9 @@ public:
     }
   }
   
-
   void set_clk(bool clk) override {
     for (auto &model : models)
-      model->set_clock(clk);
+      model->set_clk(clk);
   }
 
   void set_resetn(bool resetn) override {
@@ -100,7 +94,7 @@ public:
 
   void get_trap(bool trap) override {
     for (auto &model : models)
-      model->set_trap(trap);
+      model->get_trap(trap);
   }
 
   void get_trace_valid(bool trace_valid) override {
@@ -111,6 +105,67 @@ public:
   void get_trace_data(uint64_t trace_data) override {
     if (!models.empty())
       models[0]->get_trace_data(trace_data);
+  }
+
+  void get_mem_req_valid(bool mem_req_valid) override {
+    for (auto &model : models)
+      model->get_mem_req_valid(mem_req_valid);
+  }
+
+  void get_mem_req_we(bool mem_req_we) override {
+    for (auto &model : models)
+      model->get_mem_req_we(mem_req_we);
+  }
+
+  void get_mem_req_addr(uint32_t mem_req_addr) override {
+    for (auto &model : models)
+      model->get_mem_req_addr(mem_req_addr); 
+  }
+
+  void get_mem_req_wdata(uint32_t mem_req_wdata) override {
+    for (auto &model : models)
+      model->get_mem_req_wdata(mem_req_wdata);
+  }
+
+  void set_mem_resp_valid(bool mem_resp_valid) override {
+    for (auto &model : models)
+      model->set_mem_resp_valid(mem_resp_valid);
+  }
+
+  void set_mem_resp_rdata(uint32_t mem_resp_rdata) override {
+    for (auto &model : models)
+      model->set_mem_resp_rdata(mem_resp_rdata);
+  }
+
+  void set_tests_passed_out(bool tests_passed_out) override {
+    if (!models.empty())
+      models[0]->set_tests_passed_out(tests_passed_out);
+  }
+
+  // Getter interface methods for main loop
+  bool get_mem_req_valid_val() const {
+    bool val = false; 
+    if (!models.empty())
+      models[0]->get_mem_req_valid(val); 
+    return val; 
+  }
+  bool get_mem_req_we_val() const { 
+    bool val = false; 
+    if (!models.empty())
+      models[0]->get_mem_req_we(val);
+    return val;  
+  }
+  uint32_t get_mem_req_addr_val() const { 
+    uint32_t val = 0; 
+    if (!models.empty())
+      models[0]->get_mem_req_addr(val);
+    return val;  
+  }
+  uint32_t get_mem_req_wdata_val() const { 
+    uint32_t val = 0; 
+    if (!models.empty())
+      models[0]->get_mem_req_wdata(val);
+    return val;  
   }
 
   void compare_ports() {
@@ -172,6 +227,7 @@ int main(int argc, char **argv) {
     }
     *argOut++ = *arg;
   }
+
   argc = argOut - argv;
 
   if (argc != 2) {
@@ -188,7 +244,7 @@ int main(int argc, char **argv) {
   // Read ELF into memory
   //===--------------------------------------------------------------------===//
 
-  std::map<uint32_t, uint64_t> memory;
+  std::map<uint32_t, uint32_t> memory;
   {
     ELFIO::elfio elf;
     if (!elf.load(argv[1])) {
@@ -210,8 +266,8 @@ int main(int argc, char **argv) {
           data = segment->get_data()[i];
         constexpr unsigned bpw = sizeof(memory[0]);
         auto &slot = memory[addr / bpw * bpw];
-        slot &= ~((uint64_t)0xFF << ((addr % bpw) * 8));
-        slot |= (uint64_t)data << ((addr % bpw) * 8);
+        slot &= ~((uint32_t)0xFF << ((addr % bpw) * 8));
+        slot |= (uint32_t)data << ((addr % bpw) * 8);
       }
     }
     std::cerr << "entry " << elf.get_entry() << "\n";
@@ -241,8 +297,50 @@ int main(int argc, char **argv) {
   //===--------------------------------------------------------------------===//
 
   for (unsigned i = 0; i < 1000; ++i) {
-    model.set_reset(i < 100);
+    model.set_resetn(i < 100);
     model.clock();
+  }
+
+  //===--------------------------------------------------------------------===//
+  // Main Simulation Loop
+  //===--------------------------------------------------------------------===//
+  bool mem_resp_valid = false;
+  uint32_t mem_resp_rdata = 0;
+  size_t max_cycles = 10000000;
+
+  for (unsigned i = 0; i < max_cycles; ++i) {
+    model.set_mem_resp_valid(mem_resp_valid);
+    model.set_mem_resp_rdata(mem_resp_rdata);
+
+    model.clock();
+
+    mem_resp_valid = false;
+    if (model.get_mem_req_valid_val()) {
+      uint32_t addr = model.get_mem_req_addr_val();
+      bool write_en = model.get_mem_req_we_val();
+      uint32_t wdata = model.get_mem_req_wdata_val();
+
+      uint32_t aligned_addr = addr & ~3;
+
+      if (write_en) {
+        // Handle memory write
+        memory[aligned_addr] = wdata;
+      } else {
+        // Handle memory read
+        auto mem_item = memory.find(aligned_addr);
+        if (mem_item != memory.end()) {
+          mem_resp_rdata = mem_item->second;
+        } else {
+          mem_resp_rdata = 0;
+        }
+        mem_resp_valid = true;
+      }
+    }
+
+    if (model.num_mismatches > 100) {
+      std::cerr << "Too many mismatches encountered. Aborting simulation.\n";
+      return 1;
+    }
   }
 
   return 0;

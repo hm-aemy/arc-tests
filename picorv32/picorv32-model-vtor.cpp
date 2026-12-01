@@ -38,18 +38,41 @@ public:
     };
   }
 
-  void set_clk(bool clk) override { model.view.clk = clk; }
+  void set_clk(bool clk) override { model.clk = clk; }
 
-  void set_resetn(bool resetn) override { model.view.resetn = resetn; }
+  void set_resetn(bool resetn) override { model.resetn = resetn; }
 
-  void get_trap(bool trap) override {trap = model.view.trap; }
+  void get_trap(bool trap) override {trap = model.trap; }
 
   void get_trace_valid(bool trace_valid) override {
-    out.trace_valid = model.view.trace_valid;
+    trace_valid = model.trace_valid;
   }
 
   void get_trace_data(uint64_t trace_data) override {
-    out.trace_data = model.view.trace_data;
+    trace_data = model.trace_data;
+  }
+
+  void get_mem_req_valid(bool mem_req_valid) override {
+    mem_req_valid = model.mem_req_valid;
+  } 
+  void get_mem_req_we (bool mem_req_we) override{
+    mem_req_we = model.mem_req_we;
+  }
+  void get_mem_req_addr(uint32_t mem_req_addr) override {
+    mem_req_addr = model.mem_req_addr;
+  }
+  void get_mem_req_wdata(uint32_t mem_req_wdata) override {
+    mem_req_wdata = model.mem_req_wdata;
+  }
+  void set_mem_resp_valid (bool mem_resp_valid) override {
+    model.mem_resp_valid = mem_resp_valid;
+  }
+  void set_mem_resp_rdata (uint32_t mem_resp_rdata) override {
+    model.mem_resp_rdata = mem_resp_rdata; 
+  }
+
+  void set_tests_passed_out(bool tests_passed_out) override {
+    model.tests_passed_out = tests_passed_out;
   }
 };
 } // namespace

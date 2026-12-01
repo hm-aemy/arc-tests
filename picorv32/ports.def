@@ -5,4 +5,15 @@ PORT(trap)
 PORT(trace_valid)
 PORT(trace_data)
 
+PORT(mem_req_valid)
+PORT(mem_req_we)
+PORT(mem_req_addr)
+PORT(mem_req_wdata)
+PORT(mem_req_sel)
+PORT(mem_req_sel)
+PORT(mem_resp_valid)
+PORT(mem_resp_rdata)
+
+PORT(tests_passed_out)
+
 #undef PORT
